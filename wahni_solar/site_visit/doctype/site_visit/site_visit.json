@@ -30,6 +30,7 @@
   "name_correction",
   "new_name",
   "address_correction",
+  "new_address",
   "correction_reason",
   "documentation_column",
   "connected_load_kw",
@@ -586,10 +587,16 @@
    "label": "DB Layout",
    "no_copy": 1,
    "permlevel": 1
+  },
+  {
+   "fieldname": "new_address",
+   "fieldtype": "Small Text",
+   "label": "New Address",
+   "options": "\nYes\nNo"
   }
  ],
  "links": [],
- "modified": "2026-11-18 23:30:27.350540",
+ "modified": "2026-12-01 16:33:42.064404",
  "modified_by": "Administrator",
  "module": "Site Visit",
  "name": "Site Visit",

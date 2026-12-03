@@ -10,7 +10,10 @@ def set_costing_defaults():
     warehouses = frappe.get_all("Warehouse", filters={"is_group": 0, "disabled": 0, "is_rejected_warehouse": 0},
                                 fields=["name", "company", "warehouse_name"], order_by="name")
     by_name = {row["name"]: row for row in warehouses}
-    stock_default = frappe.db.get_single_value("Stock Settings", "default_warehouse")
+    # Stock Settings.default_warehouse was removed in ERPNext v16; use it only when present.
+    stock_default = None
+    if frappe.get_meta("Stock Settings").has_field("default_warehouse"):
+        stock_default = frappe.db.get_single_value("Stock Settings", "default_warehouse")
     company = settings.costing_company
     if not company:
         preferred = frappe.defaults.get_global_default("company")
