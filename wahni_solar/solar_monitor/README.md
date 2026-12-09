@@ -30,9 +30,31 @@ docker exec -w /home/frappe/frappe-bench erp bench --site <site> run-tests --mod
 docker exec -w /home/frappe/frappe-bench erp bench --site <site> run-tests --module wahni_solar.solar_monitor.tests.test_production
 docker exec -w /home/frappe/frappe-bench erp bench --site <site> run-tests --module wahni_solar.solar_monitor.tests.test_alerts
 docker exec -w /home/frappe/frappe-bench erp bench --site <site> run-tests --module wahni_solar.solar_monitor.tests.test_enphase
+docker exec -w /home/frappe/frappe-bench erp bench --site <site> run-tests --module wahni_solar.solar_monitor.tests.test_deye
+docker exec -w /home/frappe/frappe-bench erp bench --site <site> run-tests --module wahni_solar.solar_monitor.tests.test_providers
+docker exec -w /home/frappe/frappe-bench erp bench --site <site> run-tests --module wahni_solar.solar_monitor.tests.test_usage
 ```
 
 The workspace route is `/app/solar-monitor`; its Dashboard shortcut opens the separate custom Page at `/app/solar-monitor-dashboard`.
+
+## Code layout and adding a provider
+
+Provider code lives in connectors, one module per provider in `solar_monitor/providers/` (`deye.py`, `enphase.py`). The shared modules never name a provider (a test enforces this):
+
+- `service.py`: errors, locks, request pacing, monthly hit budgets, token storage and renewal, inventory sync.
+- `production.py`: saving, displaying and totalling production readings, and the production jobs.
+- `alerts.py`: saving and closing Solar Alerts, and the alert-check jobs.
+- `providers/__init__.py`: the registry that maps a provider to its connector, and the contract a connector implements.
+
+Imports only point one way: connectors import the shared modules, and the shared modules reach a connector through the registry at run time. Provider-specific values (rate limit, monthly budget, production cooldown, stale time, the online status label and the fields naming the developer application) are constants on each connector.
+
+To add a provider (for example Solarman):
+
+1. Write `providers/<name>.py` implementing the contract in the `providers/__init__.py` docstring. Use `service.send` for HTTP, `service.pages` for page/size lists, `production.completed` for readings, and `alerts.save` / `alerts.close_missing` for alerts.
+2. Add it to `CONNECTORS` in `providers/__init__.py`.
+3. Add its credential fields to Solar API Account (with `depends_on` on the provider), and any new rate or budget fields to Solar Monitor Settings.
+4. Enable it in the dashboard's provider check (`solar_monitor_dashboard.js`).
+5. Add `tests/test_<name>.py`. `tests/test_providers.py` checks the contract for every registered connector.
 
 ## Production dashboard
 

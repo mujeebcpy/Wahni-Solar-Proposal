@@ -65,6 +65,29 @@ DEVICE_TYPES = {
 SEVERITY = {1: "Critical", 2: "Critical", 3: "Warning"}
 LEVEL = {1: "Failure", 2: "Failure", 3: "Warning"}
 
+APP_FIELDS = ("client_id",)
+# Partner plan: 300 requests a minute and 10,000 free hits a month per application.
+RATE_LIMIT = ("enphase_requests_per_minute", 300)
+MONTHLY_BUDGET = ("enphase_monthly_budget", 9000)
+# Gateways report every 15 minutes: refreshing sooner spends hits without new data.
+PRODUCTION_COOLDOWN = ("enphase_production_refresh_cooldown", 900)
+STALE_AFTER = 1800
+ONLINE_STATUS = STATUS["normal"]
+
+
+def app_identity(doc):
+	return "enphase:" + doc.client_id
+
+
+def validate_account(doc):
+	if not doc.client_id:
+		frappe.throw(_("Enphase requires the Client ID, Client Secret and API Key."))
+	for key in ("client_secret", "api_key"):
+		if not doc.get_password(key, raise_exception=False):
+			frappe.throw(_("Enphase requires the Client ID, Client Secret and API Key."))
+	if doc.redirect_uri and not doc.redirect_uri.strip().startswith("https://"):
+		frappe.throw(_("Enphase Redirect URI must start with https://."))
+
 
 def status_label(value):
 	return STATUS.get(str(value or "").lower(), str(value or "")) or None
@@ -176,7 +199,8 @@ def exchange_code(name, code):
 # Monitoring API
 
 
-def get(doc, path, params, token):
+def request(doc, path, params, token):
+	"""Monitoring API calls are GETs: `params` is sent as the query string."""
 	response = service.send(
 		doc,
 		"GET",

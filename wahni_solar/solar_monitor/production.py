@@ -1,14 +1,14 @@
 """Cached production snapshots, fetched only by explicit user actions."""
 
 import math
-from datetime import timedelta, timezone
+from datetime import timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import frappe
 from frappe import _
 from frappe.utils import get_datetime
 
-from wahni_solar.solar_monitor import service
+from wahni_solar.solar_monitor import providers, service
 
 FIELDS = [
 	"name",
@@ -34,9 +34,6 @@ FIELDS = [
 	"production_status",
 	"production_error",
 ]
-# Deye "NORMAL" connection status and the Enphase "normal" system status label.
-ONLINE = ("NORMAL", "System Normal")
-STALE_AFTER = {"Deye": 600, "Enphase": 1800}
 
 
 def local_date(station):
@@ -59,108 +56,6 @@ def number(value):
 		return None
 
 
-def energy(rows):
-	values = [number(row.get("generationValue")) for row in rows]
-	return sum(values) if values and all(x is not None for x in values) else None
-
-
-def history(account, body):
-	# History uses bounded date ranges, not the inventory page/size body fields.
-	data = service.authenticated(account, "/v1.0/station/history", body)
-	rows = data.get("stationDataItems")
-	if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
-		raise service.ProviderError(_("Provider returned invalid production history."))
-	try:
-		total = int(data["total"])
-	except (KeyError, ValueError, TypeError):
-		raise service.ProviderError(_("Provider history response is missing its total count.")) from None
-	if total != len(rows):
-		raise service.ProviderError(
-			_("Provider returned incomplete production history. Saved readings were preserved.")
-		)
-	return rows
-
-
-def station_list(account):
-	"""Latest power and update time of every station of a Deye account, keyed by station ID.
-
-	One /station/list hit per 200 stations replaces a /station/latest hit per station; a short cache
-	lets every production job of one account update reuse the same list.
-	"""
-	key = "solar-monitor-deye-stations:" + account
-	cache = frappe.cache()
-	rows = cache.get_value(key)
-	if rows is None:
-		with service.lock(key + ":lock", 120, 60):
-			rows = cache.get_value(key)
-			if rows is None:
-				rows = {
-					str(row.get("id")): {k: row.get(k) for k in ("generationPower", "lastUpdateTime")}
-					for row in service.pages(account, "/v1.0/station/list", "stationList")
-				}
-				cache.set_value(key, rows, expires_in_sec=240)
-	return rows
-
-
-def latest(station):
-	row = station_list(station.account).get(str(station.external_id))
-	if row is None:
-		# Not in the cached list (e.g. added since): ask for this station only.
-		row = service.authenticated(station.account, "/v1.0/station/latest", {"stationId": int(station.external_id)})
-	return row
-
-
-def snapshot(station):
-	"""Usually one station-specific hit (this month's daily history). Lifetime energy is the cached
-	lifetime before this month plus this month; the yearly history is read once per month."""
-	today = local_date(station)
-	first = today.replace(day=1)
-	sid = int(station.external_id)
-	current = latest(station)
-	days = history(
-		station.account,
-		{"stationId": sid, "granularity": 2, "startAt": str(first), "endAt": str(today + timedelta(days=1))},
-	)
-	# Deye sample specifies endAt is excluded.
-	daily_rows = [
-		row
-		for row in days
-		if str(row.get("year")) == str(today.year)
-		and str(row.get("month")) == str(today.month)
-		and str(row.get("day")) == str(today.day)
-	]
-	month_rows = [
-		row
-		for row in days
-		if str(row.get("year")) == str(today.year) and str(row.get("month")) == str(today.month)
-	]
-	month = energy(month_rows)
-	baseline = None
-	if str(station.get("lifetime_baseline_month") or "") == str(first):
-		baseline = number(station.get("lifetime_before_month_kwh"))
-	if baseline is None and month is not None:
-		# Annual rows provide lifetime energy without polling devices or deriving it from power.
-		start_year = get_datetime(station.operating_since).year if station.operating_since else 2000
-		years = history(
-			station.account,
-			{"stationId": sid, "granularity": 4, "startAt": str(start_year), "endAt": str(today.year + 1)},
-		)
-		lifetime = energy(years)
-		baseline = None if lifetime is None or lifetime < month else lifetime - month
-	values = {
-		"production_power_kw": number(current.get("generationPower")),
-		"daily_production_kwh": energy(daily_rows),
-		"monthly_production_kwh": month,
-		"total_production_kwh": None if baseline is None or month is None else baseline + month,
-	}
-	if baseline is not None:
-		values.update(lifetime_before_month_kwh=baseline, lifetime_baseline_month=first)
-	# Deye power is in W; energy values are in kWh.
-	if values["production_power_kw"] is not None:
-		values["production_power_kw"] /= 1000
-	return completed(values, today, current.get("lastUpdateTime"))
-
-
 def completed(values, day, source_time):
 	"""Add availability flags and status fields to a reading in kW/kWh."""
 	for flag, field in [
@@ -181,8 +76,8 @@ def completed(values, day, source_time):
 
 
 def stale_after(provider):
-	"""Seconds before a reading counts as stale. Enphase gateways report every 15 minutes."""
-	return STALE_AFTER.get(provider, 600)
+	"""Seconds before a reading counts as stale; providers without a connector use the default."""
+	return providers.connector(provider).STALE_AFTER if provider in providers.PROVIDERS else 600
 
 
 def display(row, stale_seconds=600):
@@ -223,9 +118,10 @@ def display(row, stale_seconds=600):
 
 
 def totals(rows):
+	online = providers.online_statuses()
 	result = {
 		"station_count": len(rows),
-		"online_count": sum(r.connection_status in ONLINE for r in rows),
+		"online_count": sum(r.connection_status in online for r in rows),
 		"capacity_kw": sum(number(r.capacity_kw) or 0 for r in rows),
 	}
 	for field in [
@@ -242,10 +138,9 @@ def totals(rows):
 
 
 def refresh_cooldown(provider):
-	"""Enphase gateways report every 15 minutes, so refreshing sooner spends hits without new data."""
-	if provider == "Enphase":
-		return service.setting("enphase_production_refresh_cooldown", 900)
-	return service.setting("production_refresh_cooldown", 300)
+	"""Seconds between manual updates of one station; refreshing faster than the provider reports
+	spends hits without new data."""
+	return service.setting(*providers.connector(provider).PRODUCTION_COOLDOWN)
 
 
 def enqueue(station):
@@ -302,12 +197,7 @@ def _refresh(station):
 			raise service.ProviderError(_("Station is no longer in the inventory."))
 		frappe.db.set_value("Solar Station", station, "production_status", "Running")
 		frappe.db.commit()
-		if account.provider == "Enphase":
-			from wahni_solar.solar_monitor import enphase
-
-			values = enphase.snapshot(doc)
-		else:
-			values = snapshot(doc)
+		values = providers.connector(account.provider).snapshot(doc)
 		frappe.db.set_value("Solar Station", station, values)
 		frappe.db.commit()
 	except Exception as exc:

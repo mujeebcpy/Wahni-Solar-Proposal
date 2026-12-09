@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 import frappe
 from frappe.tests import IntegrationTestCase
 
-from wahni_solar.solar_monitor import enphase as e
+from wahni_solar.solar_monitor.providers import enphase as e
 
 
 def account(**values):

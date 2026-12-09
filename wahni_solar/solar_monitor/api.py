@@ -53,7 +53,7 @@ def enphase_account(account):
 def enphase_authorize_url(account: str):
 	"""Start the browser authorization; the one-time state ties the callback to this account."""
 	frappe.only_for(MANAGER_ROLES)
-	from wahni_solar.solar_monitor import enphase
+	from wahni_solar.solar_monitor.providers import enphase
 
 	doc = enphase_account(account)
 	state = frappe.generate_hash(length=32)
@@ -66,7 +66,7 @@ def enphase_authorize_url(account: str):
 
 
 def finish_authorization(account, code):
-	from wahni_solar.solar_monitor import enphase
+	from wahni_solar.solar_monitor.providers import enphase
 
 	try:
 		enphase.exchange_code(account, code)
@@ -253,7 +253,7 @@ def get_overview(
 		"summary": summary,
 		"station_count": summary["station_count"],
 		"device_count": frappe.db.count("Solar Device", dict(filters, present=1)),
-		"hit_budget": service.setting("enphase_monthly_budget", 9000) if provider == "Enphase" else None,
+		"hit_budget": service.monthly_budget(provider),
 		"can_manage": "System Manager" in frappe.get_roles(),
 		"busy": any(r.production_status in ("Queued", "Running") for r in rows),
 	}

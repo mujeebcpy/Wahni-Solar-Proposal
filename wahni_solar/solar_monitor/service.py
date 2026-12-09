@@ -1,4 +1,8 @@
-"""Server-only provider connectors (Deye here, Enphase in enphase.py). Never expose provider response bodies in errors."""
+"""Shared provider plumbing: errors, locks, pacing, hit budgets, tokens and inventory sync.
+
+Provider-specific calls live in the connectors of the providers package; this module looks them up
+through the registry and never names a provider. Never expose provider response bodies in errors.
+"""
 
 import hashlib
 import time
@@ -13,13 +17,10 @@ from frappe.utils import get_datetime, now_datetime
 from frappe.utils.password import get_decrypted_password, set_encrypted_password
 from redis.exceptions import LockError
 
+from wahni_solar.solar_monitor import providers
+
 ACCOUNT = "Solar API Account"
-BASE_URLS = {
-	"India": "https://india-developer.deyecloud.com",
-	"Europe": "https://eu1-developer.deyecloud.com",
-	"Americas": "https://us1-developer.deyecloud.com",
-}
-PROVIDERS = ("Deye", "Enphase")
+PROVIDERS = providers.PROVIDERS
 
 
 class ProviderError(frappe.ValidationError):
@@ -70,10 +71,6 @@ def setting(key, default):
 	return int(frappe.db.get_single_value("Solar Monitor Settings", key) or default)
 
 
-def password_hash(password):
-	return hashlib.sha256(password.encode("utf-8")).hexdigest()
-
-
 def bearer(token):
 	token = token.strip()
 	if token.lower().startswith("bearer "):
@@ -109,9 +106,7 @@ def secret(doc, field):
 
 def app_identity(doc):
 	"""Provider quotas belong to the developer application, shared by accounts using the same app."""
-	if doc.provider == "Enphase":
-		return "enphase:" + doc.client_id
-	return doc.region + ":" + doc.app_id
+	return providers.connector(doc.provider).app_identity(doc)
 
 
 def month_period():
@@ -133,15 +128,23 @@ def month_hits(doc):
 	return int(value)
 
 
+def monthly_budget(provider):
+	"""The provider's monthly hit budget per application, or None when it has none."""
+	if provider not in PROVIDERS:
+		return None
+	budget = providers.connector(provider).MONTHLY_BUDGET
+	return setting(*budget) if budget else None
+
+
 def check_budget(doc):
-	if doc.provider != "Enphase":
+	budget = monthly_budget(doc.provider)
+	if budget is None:
 		return
-	budget = setting("enphase_monthly_budget", 9000)
 	if month_hits(doc) >= budget:
 		raise ProviderError(
-			_("This Enphase application used its monthly budget of {0} API hits. Updates resume next month.").format(
-				budget
-			)
+			_(
+				"This {0} application used its monthly budget of {1} API hits. Updates resume next month."
+			).format(doc.provider, budget)
 		)
 
 
@@ -152,13 +155,11 @@ def count_hit(doc):
 	cache.set(key, month_hits(doc), nx=True, ex=40 * 86400)
 	value = cache.incr(key)
 	Account = frappe.qb.DocType(ACCOUNT)
-	same_app = (
-		(Account.client_id == doc.client_id)
-		if doc.provider == "Enphase"
-		else ((Account.region == doc.region) & (Account.app_id == doc.app_id))
-	)
+	same_app = Account.provider == doc.provider
+	for field in providers.connector(doc.provider).APP_FIELDS:
+		same_app &= getattr(Account, field) == doc.get(field)
 	frappe.qb.update(Account).set(Account.month_hits, value).set(Account.month_hits_period, period).where(
-		(Account.provider == doc.provider) & same_app
+		same_app
 	).run()
 
 
@@ -166,10 +167,7 @@ def pace(doc, count=True):
 	"""Wait for the application's request slot; `count` records a provider API hit against the budget."""
 	if count:
 		check_budget(doc)
-	if doc.provider == "Enphase":
-		per_minute = setting("enphase_requests_per_minute", 300)
-	else:
-		per_minute = setting("requests_per_minute", 30)
+	per_minute = setting(*providers.connector(doc.provider).RATE_LIMIT)
 	interval = 60 / per_minute
 	key = "solar-monitor-rate:" + hashlib.sha256(app_identity(doc).encode()).hexdigest()
 	cache = frappe.cache()
@@ -248,45 +246,6 @@ def json_body(response):
 	return data
 
 
-def post(doc, path, body, token=None):
-	response = send(
-		doc,
-		"POST",
-		BASE_URLS[doc.region] + path,
-		token=token,
-		headers={"Content-Type": "application/json"},
-		params={"appId": doc.app_id} if path.endswith("/token") else None,
-		json=body,
-	)
-	data = json_body(response)
-	if data.get("success") is not True:
-		raise ProviderError(
-			_("Provider rejected the request. Verify credentials, company membership and access permissions.")
-		)
-	return data
-
-
-def deye_login(doc):
-	data = post(
-		doc,
-		"/v1.0/account/token",
-		{
-			"appSecret": secret(doc, "app_secret"),
-			"email": doc.email,
-			"password": password_hash(secret(doc, "password")),
-			"companyId": int(doc.company_id),
-		},
-	)
-	return {
-		"access_token": data.get("accessToken"),
-		"refresh_token": data.get("refreshToken") or "",
-		"expires_in": data.get("expiresIn"),
-		"token_type": data.get("tokenType"),
-		"scope": data.get("scope"),
-		"uid": data.get("uid", ""),
-	}
-
-
 def save_token(name, data, started):
 	"""Validate and store a normalized token response; returns the access token."""
 	token = data.get("access_token")
@@ -334,64 +293,27 @@ def ensure_token(name, rejected_token=None):
 		if valid and (rejected_token is None or token != rejected_token):
 			return token
 		started = now()
-		if doc.provider == "Enphase":
-			from wahni_solar.solar_monitor import enphase
-
-			data = enphase.renew_token(doc)
-		else:
-			data = deye_login(doc)
+		data = providers.connector(doc.provider).renew_token(doc)
 		return save_token(name, data, started)
 
 
 def authenticated(name, path, body):
-	"""Provider call with one token renewal on rejection: Deye POSTs a JSON body, Enphase GETs query params."""
+	"""Provider call with one token renewal on rejection; the connector decides how `body` is sent."""
 	token = ensure_token(name)
 	doc = account_doc(name)
-	if doc.provider == "Enphase":
-		from wahni_solar.solar_monitor import enphase
-
-		call = enphase.get
-	else:
-		call = post
 	try:
-		return call(doc, path, body, token)
+		return providers.connector(doc.provider).request(doc, path, body, token)
 	except InvalidToken:
 		token = ensure_token(name, rejected_token=token)
-		return call(account_doc(name), path, body, token)
+		doc = account_doc(name)
+		return providers.connector(doc.provider).request(doc, path, body, token)
 
 
 def company_details(name, manual=False):
-	with lock("solar-monitor-company:" + name, 300, 15, _("Company details are already being fetched.")):
-		doc = account_doc(name)
-		if doc.provider == "Enphase":
-			# Company membership is a Deye concept; Enphase calls are scoped by the OAuth grant.
-			return
-		if not manual and (doc.company_name or doc.company_lookup_attempted):
-			return
-		frappe.db.set_value(ACCOUNT, name, "company_lookup_attempted", 1)
-		frappe.db.commit()
-		try:
-			data = authenticated(name, "/v1.0/account/info", {})
-			organizations = data.get("orgInfoList")
-			if not isinstance(organizations, list):
-				raise ProviderError(_("Provider response is missing company memberships."))
-			org = next(
-				(x for x in organizations if str(x.get("companyId")) == str(int(doc.company_id))), None
-			)
-			if not org or not org.get("companyName"):
-				raise ProviderError(_("No company name was returned for the configured Company ID."))
-			frappe.db.set_value(
-				ACCOUNT,
-				name,
-				{
-					"company_name": org["companyName"],
-					"company_details_fetched_at": now(),
-					"company_lookup_error": "",
-				},
-			)
-		except ProviderError as exc:
-			frappe.db.set_value(ACCOUNT, name, "company_lookup_error", str(exc))
-		frappe.db.commit()
+	"""Account details fetched after authentication, for providers that have them."""
+	fetch = providers.optional(account_doc(name).provider, "company_details")
+	if fetch:
+		fetch(name, manual)
 
 
 def pages(name, path, key, body=None):
@@ -444,32 +366,6 @@ def sync_job(account, refresh_devices=False):
 		pass
 
 
-def deye_inventory(account):
-	"""Returns ([(station_id, values)], [(station_id, serial, device_type)])."""
-	stations = pages(account, "/v1.0/station/list", "stationList")
-	devices = []
-	for start in range(0, len(stations), 20):
-		ids = [int(x["id"]) for x in stations[start : start + 20]]
-		devices.extend(pages(account, "/v1.0/station/device", "deviceListItems", {"stationIds": ids}))
-	return (
-		[
-			(
-				row["id"],
-				{
-					"station_name": row.get("name"),
-					"timezone": row.get("regionTimezone"),
-					"capacity_kw": row.get("installedCapacity"),
-					"connection_status": row.get("connectionStatus"),
-					"location": row.get("locationAddress"),
-					"operating_since": operating_date(row.get("startOperatingTime")),
-				},
-			)
-			for row in stations
-		],
-		[(row["stationId"], row.get("deviceSn"), row.get("deviceType")) for row in devices],
-	)
-
-
 def _sync(account, refresh_devices=False):
 	try:
 		doc = account_doc(account)
@@ -477,13 +373,7 @@ def _sync(account, refresh_devices=False):
 		frappe.db.commit()
 		ensure_token(account)
 		company_details(account)
-		if doc.provider == "Enphase":
-			from wahni_solar.solar_monitor import enphase
-
-			stations, devices, skipped = enphase.inventory(account, refresh_devices)
-		else:
-			stations, devices = deye_inventory(account)
-			skipped = []
+		stations, devices, skipped = providers.connector(doc.provider).inventory(account, refresh_devices)
 		seen = now()
 		station_names = {}
 		for external_id, values in stations:

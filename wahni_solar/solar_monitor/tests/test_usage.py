@@ -6,8 +6,9 @@ from unittest.mock import MagicMock, patch
 import frappe
 from frappe.tests import IntegrationTestCase
 
-from wahni_solar.solar_monitor import enphase, schedule
+from wahni_solar.solar_monitor import schedule
 from wahni_solar.solar_monitor import service as s
+from wahni_solar.solar_monitor.providers import enphase
 
 
 def account(**values):
