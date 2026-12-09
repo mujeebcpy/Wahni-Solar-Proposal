@@ -40,7 +40,10 @@ def preview_package(package_name, values=None):
 @frappe.whitelist()
 def package_inputs(package_name, supplied=None):
     """Bootstrap input controls before required values can be calculated."""
-    snapshot = configuration.load_configuration(package_name)
+    try:
+        snapshot = configuration.load_configuration(package_name)
+    except RuleError as error:
+        frappe.throw(str(error), title="Configuration rule error")
     supplied = frappe.parse_json(supplied) if isinstance(supplied, str) else supplied
     values = {r.get("variable_key"): r.get("value") for r in supplied or []}
     return [{

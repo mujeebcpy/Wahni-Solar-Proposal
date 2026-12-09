@@ -9,6 +9,7 @@ import frappe
 
 from wahni_solar.wahni_solar_proposal import api, configuration
 from wahni_solar.wahni_solar_proposal.doctype.solar_proposal import solar_proposal
+from wahni_solar.wahni_solar_proposal.rules import RuleError
 
 
 class ProposalRecord(frappe._dict):
@@ -126,6 +127,14 @@ class TestSolarProposalPreviewAPI(unittest.TestCase):
         with patch.object(configuration, "load_configuration", return_value=snapshot):
             rows = api.package_inputs("PACKAGE", supplied=[{"variable_key": "existing", "value": "0"}])
         self.assertEqual([row["value"] for row in rows], ["0", "8"])
+
+    def test_bootstrap_shows_rule_errors_as_configuration_messages(self):
+        error = RuleError("Select an enabled Solar Package.")
+        with patch.object(configuration, "load_configuration", side_effect=error), \
+                patch.object(api.frappe, "throw", side_effect=frappe.ValidationError) as throw:
+            with self.assertRaises(frappe.ValidationError):
+                api.package_inputs("DISABLED-PACKAGE")
+        throw.assert_called_once_with("Select an enabled Solar Package.", title="Configuration rule error")
 
     def test_preview_checks_write_permission_on_persisted_document(self):
         incoming = MagicMock(name="incoming")
