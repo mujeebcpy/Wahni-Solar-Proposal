@@ -9,7 +9,7 @@ stamps the time on the server, so a wrong device clock cannot move a log.
 
 import frappe
 from frappe import _
-from frappe.utils import flt, getdate, now_datetime
+from frappe.utils import cint, flt, now_datetime
 
 from wahni_solar.field_portal.access import require_field_user
 from wahni_solar.field_portal.utils import idempotent_insert
@@ -36,7 +36,7 @@ def checkin_settings():
 
 def status_payload(employee):
     settings = checkin_settings()
-    data = {**settings, "last": None, "next_log_type": "IN", "today": []}
+    data = {**settings, "last": None, "next_log_type": "IN"}
     if not settings.enabled:
         return data
     last = frappe.get_list(
@@ -45,10 +45,6 @@ def status_payload(employee):
     if last:
         data["last"] = last[0]
         data["next_log_type"] = "OUT" if last[0].log_type == "IN" else "IN"
-    data["today"] = frappe.get_list(
-        DOCTYPE, filters={"employee": employee, "time": [">=", getdate()]},
-        fields=LOG_FIELDS, order_by="time desc", limit_page_length=50,
-    )
     return data
 
 
@@ -64,6 +60,16 @@ def coordinate(value, limit):
 @frappe.whitelist(methods=["GET"])
 def get_checkin_status():
     return status_payload(require_checkin_enabled())
+
+
+@frappe.whitelist(methods=["GET"])
+def list_checkins(start=0, page_length=20):
+    """The session employee's check-in history, newest first."""
+    employee = require_checkin_enabled()
+    return frappe.get_list(
+        DOCTYPE, filters={"employee": employee}, fields=LOG_FIELDS, order_by="time desc",
+        limit_start=max(0, cint(start)), limit_page_length=min(50, max(1, cint(page_length) or 20)),
+    )
 
 
 @frappe.whitelist(methods=["POST"])

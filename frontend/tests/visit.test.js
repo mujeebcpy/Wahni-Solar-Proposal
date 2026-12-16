@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { completionRequired, evaluateCondition, isVisible, missingForCompletion } from "@/utils/conditions"
-import { fromGeoJSON, isSecureOrigin, locationPermissionState, mapsUrl, readLocation, safeHttpUrl, toGeoJSON, validCoordinates } from "@/utils/geo"
+import { fromGeoJSON, isSecureOrigin, locationPermissionState, mapsEmbedUrl, mapsUrl, readLocation, safeHttpUrl, toGeoJSON, validCoordinates } from "@/utils/geo"
+import { groupLogsByDay } from "@/utils/checkin"
 
 describe("evaluateCondition (safe subset, no JS eval)", () => {
 	const doc = { loan_requirement: "Yes", name_correction: "No", customer: "", status: "In Progress", count: 0 }
@@ -101,5 +102,23 @@ describe("readLocation", () => {
 		await expect(readLocation(t, { nav: nav(() => {}, "denied"), win: secure })).rejects.toHaveProperty("message", expect.stringContaining("blocked"))
 		await expect(readLocation(t, { nav: n, win: secure })).rejects.toHaveProperty("message", expect.stringContaining("too long"))
 		await expect(readLocation(t, { nav: {}, win: secure })).rejects.toHaveProperty("message", expect.stringContaining("not available"))
+	})
+})
+
+describe("check-in history", () => {
+	it("groups newest-first logs by day", () => {
+		const logs = [
+			{ name: "c", log_type: "OUT", time: "2026-12-16 15:32:00" },
+			{ name: "b", log_type: "IN", time: "2026-12-16 13:14:00" },
+			{ name: "a", log_type: "OUT", time: "2026-12-15 18:00:00" },
+		]
+		expect(groupLogsByDay(logs).map((g) => [g.date, g.logs.map((l) => l.name)])).toEqual([
+			["2026-12-16", ["c", "b"]],
+			["2026-12-15", ["a"]],
+		])
+		expect(groupLogsByDay(null)).toEqual([])
+	})
+	it("builds the map embed URL", () => {
+		expect(mapsEmbedUrl({ lat: 10.45401, lng: 76.08532 })).toBe("https://maps.google.com/maps?q=10.45401,76.08532&hl=en&z=15&output=embed")
 	})
 })

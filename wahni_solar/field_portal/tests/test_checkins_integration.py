@@ -41,12 +41,14 @@ class TestFieldCheckins(TestFieldAccess):
         log = frappe.get_doc("Employee Checkin", status["log"]["name"])
         self.assertEqual((log.employee, log.log_type, log.device_id), (employee, "IN", checkins.DEVICE_ID))
         self.assertEqual(status["next_log_type"], "OUT")
-        self.assertEqual(len(status["today"]), 1)
 
         frappe.db.set_value("Employee Checkin", log.name, "time", frappe.utils.add_to_date(log.time, minutes=-5))
         status = checkins.mark_checkin("OUT")
         self.assertEqual(status["next_log_type"], "IN")
-        self.assertEqual([row.log_type for row in status["today"]], ["OUT", "IN"])
+        self.assertEqual(status["last"]["log_type"], "OUT")
+        history = checkins.list_checkins()
+        self.assertEqual([row.log_type for row in history], ["OUT", "IN"])
+        self.assertEqual([row.log_type for row in checkins.list_checkins(start=1, page_length=1)], ["IN"])
 
     def test_retry_with_same_token_does_not_duplicate(self):
         user, _employee = self.employee_user()
@@ -79,10 +81,23 @@ class TestFieldCheckins(TestFieldAccess):
         with self.assertRaises(frappe.PermissionError):
             checkins.mark_checkin("IN")
 
+    def test_history_is_own_logs_only(self):
+        user, _employee = self.employee_user()
+        other_user, _other = self.employee_user()
+        frappe.set_user(other_user)
+        theirs = checkins.mark_checkin("IN")["log"]["name"]
+        frappe.set_user(user)
+        mine = checkins.mark_checkin("IN")["log"]["name"]
+        names = [row.name for row in checkins.list_checkins()]
+        self.assertEqual(names, [mine])
+        self.assertNotIn(theirs, names)
+
     def test_requires_field_user(self):
         frappe.set_user(self.user("Employee").name)
         with self.assertRaises(frappe.PermissionError):
             checkins.get_checkin_status()
+        with self.assertRaises(frappe.PermissionError):
+            checkins.list_checkins()
 
 
 def run():

@@ -86,3 +86,8 @@ export async function readLocation(__, { nav = typeof navigator === "undefined" 
 		)
 	)
 }
+
+// Google Maps embed (no API key), as used by the HRMS check-in sheet.
+export function mapsEmbedUrl({ lat, lng }) {
+	return `https://maps.google.com/maps?q=${Number(lat)},${Number(lng)}&hl=en&z=15&output=embed`
+}

@@ -14,6 +14,7 @@ export const routes = [
 		children: [
 			{ path: "", name: "Home", component: () => import("@/pages/Home.vue"), meta: { tab: "home" } },
 			{ path: "profile", name: "Profile", component: () => import("@/pages/Profile.vue"), meta: { title: "Profile" } },
+			{ path: "checkins", name: "Checkins", component: () => import("@/pages/CheckinHistory.vue"), meta: { tab: "home", title: "Employee Checkin History" } },
 			{ path: "install", name: "Install", component: () => import("@/pages/InstallHelp.vue"), meta: { title: "Install app" } },
 			{ path: "site-visits", name: "SiteVisits", component: () => import("@/pages/VisitList.vue"), meta: { tab: "site-visits", title: "Site Visits", doctype: "Site Visit" } },
 			// "/site-visits/new" and "/site-visits/:name" share one record (name === "new").
