@@ -5,6 +5,8 @@
 			<h2 class="text-xl font-semibold">{{ employee?.employee_name || session.info?.full_name }}</h2>
 		</section>
 
+		<CheckInCard />
+
 		<section :aria-label="__('Quick actions')">
 			<h3 class="mb-2 text-sm font-medium uppercase tracking-wide text-gray-600">{{ __("Quick actions") }}</h3>
 			<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -58,6 +60,7 @@
 
 <script setup>
 import { computed, onMounted, ref } from "vue"
+import CheckInCard from "@/components/CheckInCard.vue"
 import StatusBadge from "@/components/StatusBadge.vue"
 import { apiGet } from "@/utils/api"
 import { FeatherIcon } from "frappe-ui"

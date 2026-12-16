@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { completionRequired, evaluateCondition, isVisible, missingForCompletion } from "@/utils/conditions"
-import { fromGeoJSON, isSecureOrigin, locationPermissionState, mapsUrl, safeHttpUrl, toGeoJSON, validCoordinates } from "@/utils/geo"
+import { fromGeoJSON, isSecureOrigin, locationPermissionState, mapsUrl, readLocation, safeHttpUrl, toGeoJSON, validCoordinates } from "@/utils/geo"
 
 describe("evaluateCondition (safe subset, no JS eval)", () => {
 	const doc = { loan_requirement: "Yes", name_correction: "No", customer: "", status: "In Progress", count: 0 }
@@ -81,5 +81,25 @@ describe("location prerequisites", () => {
 		expect(await locationPermissionState(nav)).toBe("denied")
 		expect(await locationPermissionState({})).toBe(null)
 		expect(await locationPermissionState({ permissions: { query: async () => { throw new Error("x") } } })).toBe(null)
+	})
+})
+
+describe("readLocation", () => {
+	const t = (text) => text
+	const secure = { isSecureContext: true }
+	const nav = (impl, state = "prompt") => ({
+		permissions: { query: async () => ({ state }) },
+		geolocation: { getCurrentPosition: impl },
+	})
+	it("resolves the position", async () => {
+		const n = nav((ok) => ok({ coords: { latitude: 10.5, longitude: 76.2, accuracy: 12 } }))
+		await expect(readLocation(t, { nav: n, win: secure })).resolves.toEqual({ lat: 10.5, lng: 76.2, accuracy: 12 })
+	})
+	it("explains insecure origins, blocked sites and errors", async () => {
+		const n = nav((ok, fail) => fail({ code: 3 }))
+		await expect(readLocation(t, { nav: n, win: { isSecureContext: false } })).rejects.toHaveProperty("message", expect.stringContaining("https"))
+		await expect(readLocation(t, { nav: nav(() => {}, "denied"), win: secure })).rejects.toHaveProperty("message", expect.stringContaining("blocked"))
+		await expect(readLocation(t, { nav: n, win: secure })).rejects.toHaveProperty("message", expect.stringContaining("too long"))
+		await expect(readLocation(t, { nav: {}, win: secure })).rejects.toHaveProperty("message", expect.stringContaining("not available"))
 	})
 })

@@ -57,3 +57,32 @@ export async function locationPermissionState(nav = typeof navigator === "undefi
 		return null
 	}
 }
+
+// One-off position read with user-facing errors; rejects with { message }.
+// Location is read only when the user asks; never tracked continuously.
+export async function readLocation(__, { nav = typeof navigator === "undefined" ? undefined : navigator, win } = {}) {
+	const fail = (message) => Promise.reject({ message })
+	if (!isSecureOrigin(win)) {
+		return fail(__("Location needs a secure (https://) connection. Open Wahni Field over https, or enter the coordinates manually."))
+	}
+	if (!nav?.geolocation) return fail(__("Location is not available on this device. Enter it manually."))
+	// A previously blocked site never shows the prompt again: tell the user how to unblock it.
+	if ((await locationPermissionState(nav)) === "denied") {
+		return fail(__("Location is blocked for this site. Allow it in the browser's site settings (lock icon next to the address), then try again."))
+	}
+	return new Promise((resolve, reject) =>
+		nav.geolocation.getCurrentPosition(
+			({ coords }) => resolve({ lat: coords.latitude, lng: coords.longitude, accuracy: coords.accuracy }),
+			(error) =>
+				reject({
+					message:
+						error.code === 1
+							? __("Location permission was denied. Allow location for this site (and turn on device location), or enter the coordinates manually.")
+							: error.code === 3
+								? __("Getting your location took too long. Move to open sky and try again, or enter it manually.")
+								: __("Could not get your location. Check that device location is on, then try again or enter it manually."),
+				}),
+			{ enableHighAccuracy: true, timeout: 20000, maximumAge: 0 }
+		)
+	)
+}
